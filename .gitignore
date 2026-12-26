@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# TypeScript cache
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.local
+
+# Python backend (future)
+backend/__pycache__/
+backend/.venv/
+backend/venv/
+*.pyc
+
+# OS / IDE
+.DS_Store
+Thumbs.db
