@@ -15,6 +15,12 @@ export type VerdictType =
 
 export type ContentQualityType = 'high' | 'medium' | 'low';
 
+export type ThumbnailAlignmentType =
+  | 'aligned'
+  | 'partially_aligned'
+  | 'misleading'
+  | 'unknown';
+
 export interface AnalysisResult {
   verdict: VerdictType;
   clickbait_score: number;
@@ -23,6 +29,9 @@ export interface AnalysisResult {
   summary: string[];
   useful_timestamp: number | null;
   content_quality: ContentQualityType;
+  thumbnail_score: number;
+  thumbnail_reason: string;
+  thumbnail_alignment: ThumbnailAlignmentType;
 }
 
 export type AnalysisStatus = 'idle' | 'analyzing' | 'completed' | 'error';

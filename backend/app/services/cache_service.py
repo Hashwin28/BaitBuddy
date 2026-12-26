@@ -187,8 +187,12 @@ class CacheService:
         model: str,
         prompt_version: str,
         source_scope: str = "backend",
+        thumbnail_hash: str = "none",
     ) -> str:
-        raw = f"{source_scope}|{video_id}|{title.strip()}|{transcript_hash}|{model}|{prompt_version}"
+        raw = (
+            f"{source_scope}|{video_id}|{title.strip()}|"
+            f"{transcript_hash}|{thumbnail_hash}|{model}|{prompt_version}"
+        )
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     def get_verdict(self, cache_key: str) -> tuple[AnalysisResponse, str] | None:

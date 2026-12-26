@@ -3,6 +3,7 @@ import type {
   ExtensionMessage,
   TabAnalysisState,
   TabStateResponse,
+  ThumbnailAlignmentType,
   VerdictType,
   VideoMetadata,
   VideoMetadataResponse,
@@ -44,6 +45,28 @@ const VERDICT_STYLES: Record<
     badgeClass:
       'border-zinc-500/40 bg-zinc-500/15 text-zinc-300',
     dotClass: 'bg-zinc-400',
+  },
+};
+
+const THUMBNAIL_ALIGNMENT_STYLES: Record<
+  ThumbnailAlignmentType,
+  { label: string; className: string }
+> = {
+  aligned: {
+    label: 'Aligned',
+    className: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300',
+  },
+  partially_aligned: {
+    label: 'Partially Aligned',
+    className: 'border-amber-500/35 bg-amber-500/10 text-amber-300',
+  },
+  misleading: {
+    label: 'Misleading',
+    className: 'border-rose-500/35 bg-rose-500/10 text-rose-300',
+  },
+  unknown: {
+    label: 'Unknown',
+    className: 'border-zinc-600/40 bg-zinc-800/70 text-zinc-300',
   },
 };
 
@@ -388,6 +411,28 @@ export function App() {
                 <p className="text-xs leading-relaxed text-zinc-200">
                   {analysis.reason}
                 </p>
+
+                {/* Thumbnail Analysis */}
+                <div className="flex flex-col gap-1.5 rounded-lg border border-zinc-800/90 bg-zinc-950/60 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-zinc-400">
+                      Thumbnail Check
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${THUMBNAIL_ALIGNMENT_STYLES[analysis.thumbnail_alignment].className}`}
+                      >
+                        {THUMBNAIL_ALIGNMENT_STYLES[analysis.thumbnail_alignment].label}
+                      </span>
+                      <span className="font-mono text-[10px] text-purple-300">
+                        {analysis.thumbnail_score}/100
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-[11px] leading-snug text-zinc-300">
+                    {analysis.thumbnail_reason}
+                  </p>
+                </div>
 
                 {/* Action Row: Useful Timestamp + Expandable Summary Toggle */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">

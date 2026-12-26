@@ -117,6 +117,9 @@ function buildInsufficientEvidenceResult(reason: string): AnalysisResult {
     ],
     useful_timestamp: null,
     content_quality: 'low',
+    thumbnail_score: 0,
+    thumbnail_reason: 'Thumbnail not evaluated due to missing transcript.',
+    thumbnail_alignment: 'unknown',
   };
 }
 

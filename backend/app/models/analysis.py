@@ -11,6 +11,13 @@ VerdictType = Literal[
 
 ContentQualityType = Literal["high", "medium", "low"]
 
+ThumbnailAlignmentType = Literal[
+    "aligned",
+    "partially_aligned",
+    "misleading",
+    "unknown",
+]
+
 MAX_BROWSER_TRANSCRIPT_CHARS = 150_000
 
 
@@ -93,4 +100,18 @@ class AnalysisResponse(BaseModel):
     content_quality: ContentQualityType = Field(
         ...,
         description="Overall practical usefulness and substance: high, medium, or low",
+    )
+    thumbnail_score: int = Field(
+        default=0,
+        ge=0,
+        le=100,
+        description="How misleading the thumbnail is from 0 (honest) to 100 (clickbait)",
+    )
+    thumbnail_reason: str = Field(
+        default="Thumbnail unavailable; analyzed from transcript only.",
+        description="Short explanation of thumbnail-to-content alignment",
+    )
+    thumbnail_alignment: ThumbnailAlignmentType = Field(
+        default="unknown",
+        description="Alignment between thumbnail and actual transcript: aligned, partially_aligned, misleading, or unknown",
     )

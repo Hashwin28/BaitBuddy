@@ -11,6 +11,7 @@ from app.models.analysis import (
 )
 from app.models.transcript import TranscriptResponse, TranscriptSegment
 from app.services.ai_service import AIServiceError, analyze_video_transcript
+from app.services.thumbnail_service import fetch_youtube_thumbnail
 from app.services.transcript_service import (
     TranscriptServiceError,
     fetch_transcript_with_cache,
@@ -56,6 +57,7 @@ async def analyze_video(
     total_start = time.perf_counter()
 
     transcript_start = time.perf_counter()
+    thumbnail = None
     if payload.browser_transcript is not None:
         try:
             transcript = _build_browser_transcript(
@@ -63,13 +65,18 @@ async def analyze_video(
             )
         except TranscriptServiceError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        thumbnail = await asyncio.to_thread(
+            fetch_youtube_thumbnail, transcript.video_id
+        )
         transcript_cache_hit = False
         transcript_source = "browser"
         source_scope = "browser"
     else:
         try:
-            transcript, transcript_cache_hit = await asyncio.to_thread(
-                fetch_transcript_with_cache, payload.video_id
+            valid_id = validate_video_id(payload.video_id)
+            (transcript, transcript_cache_hit), thumbnail = await asyncio.gather(
+                asyncio.to_thread(fetch_transcript_with_cache, valid_id),
+                asyncio.to_thread(fetch_youtube_thumbnail, valid_id),
             )
         except TranscriptServiceError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -86,6 +93,7 @@ async def analyze_video(
                 payload.channel_name,
                 transcript,
                 source_scope,
+                thumbnail,
             ),
             timeout=settings.ai_timeout_seconds + 2.0,
         )
