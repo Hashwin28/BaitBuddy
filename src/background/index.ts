@@ -10,6 +10,9 @@ import type {
 
 const API_ANALYZE_URL = 'http://127.0.0.1:8000/api/analyze';
 const REQUEST_TIMEOUT_MS = 45000;
+const COOLDOWN_FALLBACK_MS = 60000;
+
+let youtubeCooldownUntil = 0;
 
 interface InternalTabEntry {
   state: TabAnalysisState;
@@ -188,7 +191,21 @@ async function runAnalysis(tabId: number, metadata: VideoMetadata): Promise<void
     entry.state.videoId !== metadata.videoId;
 
   try {
-    let response = await postAnalyze(metadata, controller.signal);
+    let response: Response;
+    if (Date.now() < youtubeCooldownUntil) {
+      const preExtracted = await requestBrowserTranscript(tabId, metadata.videoId);
+      if (isStale()) {
+        self.clearTimeout(timeoutId);
+        return;
+      }
+      response = await postAnalyze(
+        metadata,
+        controller.signal,
+        preExtracted && preExtracted.segments.length > 0 ? preExtracted : undefined
+      );
+    } else {
+      response = await postAnalyze(metadata, controller.signal);
+    }
 
     if (isStale()) {
       self.clearTimeout(timeoutId);
@@ -197,6 +214,9 @@ async function runAnalysis(tabId: number, metadata: VideoMetadata): Promise<void
 
     // Attempt browser-side UI transcript fallback when backend transcript fails (429 / 404 / 502)
     if (!response.ok && (response.status === 429 || response.status === 404 || response.status === 502)) {
+      if (response.status === 429) {
+        youtubeCooldownUntil = Date.now() + COOLDOWN_FALLBACK_MS;
+      }
       const backendDetail = await readErrorDetail(response);
       const browserTranscript = await requestBrowserTranscript(
         tabId,

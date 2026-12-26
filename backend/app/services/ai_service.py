@@ -14,7 +14,7 @@ from app.services.thumbnail_service import FetchedThumbnail
 
 MAX_TRANSCRIPT_CHARS = 80_000
 MIN_MEANINGFUL_WORDS = 15
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 
 _client_cache: dict[tuple[str, int], genai.Client] = {}
 
@@ -55,7 +55,7 @@ STRICT OUTPUT RULES:
 - `useful_timestamp` MUST be an integer second from the transcript markers (or `null`).
 - If captions are inadequate, mostly music/noise, or too short to evaluate, return `verdict: "insufficient_evidence"`, `useful_timestamp: null`, and low confidence.
 - Transcripts may be in any language (English, Hindi, regional, etc.); analyze them accurately and write `reason`, `thumbnail_reason`, and `summary` in clear English.
-- `reason` MUST be conversational and strictly under 25 words.
+- `reason` MUST be a complete, natural sentence of 5 to 9 words (strictly under 10 words, never cut off mid-thought).
 - `summary` MUST contain 3 concise points (or 1-3 if evidence is limited).
 """
 
@@ -111,11 +111,27 @@ def _format_transcript_for_prompt(transcript: TranscriptResponse) -> str:
     return "\n".join(sampled)[:MAX_TRANSCRIPT_CHARS]
 
 
-def _enforce_reason_word_limit(reason: str, max_words: int = 24) -> str:
+def _enforce_reason_word_limit(reason: str, max_words: int = 9) -> str:
     words = reason.split()
     if len(words) <= max_words:
         return reason.strip()
-    return " ".join(words[:max_words]).rstrip(".,;:") + "."
+    trimmed = words[:max_words]
+    while len(trimmed) > 4 and trimmed[-1].lower().rstrip(".,;:") in {
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "of",
+        "with",
+        "using",
+        "to",
+        "for",
+        "in",
+        "on",
+    }:
+        trimmed.pop()
+    return " ".join(trimmed).rstrip(".,;:") + "."
 
 
 def analyze_video_transcript(

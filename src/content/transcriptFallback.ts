@@ -6,6 +6,12 @@ import type {
 const TRANSCRIPT_PANEL_SELECTOR =
   'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-searchable-transcript"]';
 
+interface PanelConfig {
+  params: string;
+  clientVersion: string;
+  visitorData?: string;
+}
+
 export function parseTimestampToSeconds(raw: string): number | null {
   const parts = raw
     .trim()
@@ -27,7 +33,6 @@ export function parseTimestampToSeconds(raw: string): number | null {
 function readTranscriptSegmentsFromDom(): BrowserTranscriptSegment[] {
   const rawItems: Array<{ start: number; text: string }> = [];
 
-  // Current YouTube DOM: <transcript-segment-view-model>
   const modernNodes = document.querySelectorAll('transcript-segment-view-model');
   if (modernNodes.length > 0) {
     modernNodes.forEach((node) => {
@@ -46,7 +51,6 @@ function readTranscriptSegmentsFromDom(): BrowserTranscriptSegment[] {
       }
     });
   } else {
-    // Legacy YouTube DOM fallback: <ytd-transcript-segment-renderer>
     const legacyNodes = document.querySelectorAll('ytd-transcript-segment-renderer');
     legacyNodes.forEach((node) => {
       const timeText =
@@ -63,6 +67,12 @@ function readTranscriptSegmentsFromDom(): BrowserTranscriptSegment[] {
     });
   }
 
+  return normalizeRawItems(rawItems);
+}
+
+function normalizeRawItems(
+  rawItems: Array<{ start: number; text: string }>
+): BrowserTranscriptSegment[] {
   return rawItems.map((item, idx) => {
     const nextStart = rawItems[idx + 1]?.start;
     const duration =
@@ -75,6 +85,185 @@ function readTranscriptSegmentsFromDom(): BrowserTranscriptSegment[] {
       text: item.text,
     };
   });
+}
+
+function paramsMatchesVideoId(params: string, videoId: string): boolean {
+  try {
+    return atob(params).includes(videoId);
+  } catch {
+    return false;
+  }
+}
+
+function extractPanelConfigFromText(
+  sourceText: string,
+  expectedVideoId: string
+): PanelConfig | null {
+  let searchFrom = 0;
+  let matchedParams: string | null = null;
+
+  while (searchFrom < sourceText.length) {
+    const pIdx = sourceText.indexOf('PAmodern_transcript_view', searchFrom);
+    if (pIdx === -1) break;
+    const snippet = sourceText.slice(Math.max(0, pIdx - 280), pIdx + 420);
+    const pm = snippet.match(/"params"\s*:\s*"([^"]+)"/);
+    if (pm?.[1] && paramsMatchesVideoId(pm[1], expectedVideoId)) {
+      matchedParams = pm[1];
+      break;
+    }
+    searchFrom = pIdx + 24;
+  }
+
+  if (!matchedParams) {
+    return null;
+  }
+
+  const verM = sourceText.match(/"INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"/);
+  const visM = sourceText.match(/"VISITOR_DATA"\s*:\s*"([^"]+)"/);
+  return {
+    params: matchedParams,
+    clientVersion: verM?.[1] || '2.20261222.00.00',
+    visitorData: visM?.[1],
+  };
+}
+
+async function resolvePanelConfig(
+  expectedVideoId: string
+): Promise<PanelConfig | null> {
+  const inlineText = Array.from(document.scripts)
+    .map((s) => s.textContent || '')
+    .join('\n');
+  const inlineConfig = extractPanelConfigFromText(inlineText, expectedVideoId);
+  if (inlineConfig) {
+    return inlineConfig;
+  }
+
+  // After SPA navigation, fetch the watch page HTML same-origin to get the new video's panel params
+  try {
+    const resp = await fetch(
+      `https://www.youtube.com/watch?v=${encodeURIComponent(expectedVideoId)}`,
+      { credentials: 'include' }
+    );
+    if (!resp.ok) {
+      return null;
+    }
+    const html = await resp.text();
+    return extractPanelConfigFromText(html, expectedVideoId);
+  } catch {
+    return null;
+  }
+}
+
+function parseSegmentsFromPanelJson(data: unknown): BrowserTranscriptSegment[] {
+  const rawItems: Array<{ start: number; text: string }> = [];
+
+  function walk(node: unknown): void {
+    if (!node || typeof node !== 'object') return;
+
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        walk(item);
+      }
+      return;
+    }
+
+    const record = node as Record<string, unknown>;
+
+    // Modern YouTube get_panel structure: transcriptSegmentViewModel
+    const modern = record.transcriptSegmentViewModel as
+      | Record<string, unknown>
+      | undefined;
+    if (modern && typeof modern === 'object') {
+      const tsRaw = typeof modern.timestamp === 'string' ? modern.timestamp : '';
+      const start = parseTimestampToSeconds(tsRaw);
+      const rawText =
+        typeof modern.simpleText === 'string'
+          ? modern.simpleText
+          : typeof (modern.text as Record<string, unknown> | undefined)?.content ===
+              'string'
+            ? String((modern.text as Record<string, unknown>).content)
+            : '';
+      const cleaned = rawText.replace(/\s+/g, ' ').trim();
+      if (start !== null && cleaned) {
+        rawItems.push({ start, text: cleaned });
+      }
+      return;
+    }
+
+    // Legacy transcriptSegmentRenderer fallback
+    const legacy = record.transcriptSegmentRenderer as
+      | Record<string, unknown>
+      | undefined;
+    if (legacy && typeof legacy === 'object') {
+      const startMs = Number(legacy.startMs);
+      const snippet = legacy.snippet as
+        | { runs?: Array<{ text?: string }> }
+        | undefined;
+      const text = (snippet?.runs ?? [])
+        .map((r) => r.text || '')
+        .join('')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (Number.isFinite(startMs) && startMs >= 0 && text) {
+        rawItems.push({ start: startMs / 1000, text });
+      }
+      return;
+    }
+
+    for (const key of Object.keys(record)) {
+      walk(record[key]);
+    }
+  }
+
+  walk(data);
+  return normalizeRawItems(rawItems);
+}
+
+async function fetchSegmentsViaGetPanel(
+  expectedVideoId: string,
+  getCurrentVideoId: () => string | null
+): Promise<BrowserTranscriptSegment[]> {
+  const config = await resolvePanelConfig(expectedVideoId);
+  if (!config || getCurrentVideoId() !== expectedVideoId) {
+    return [];
+  }
+
+  try {
+    const resp = await fetch('/youtubei/v1/get_panel?prettyPrint=false', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-YouTube-Client-Name': '1',
+        'X-YouTube-Client-Version': config.clientVersion,
+      },
+      body: JSON.stringify({
+        context: {
+          client: {
+            hl: document.documentElement.lang || 'en',
+            clientName: 'WEB',
+            clientVersion: config.clientVersion,
+            ...(config.visitorData ? { visitorData: config.visitorData } : {}),
+          },
+        },
+        panelId: 'PAmodern_transcript_view',
+        params: config.params,
+      }),
+    });
+
+    if (!resp.ok || getCurrentVideoId() !== expectedVideoId) {
+      return [];
+    }
+
+    const data: unknown = await resp.json();
+    if (getCurrentVideoId() !== expectedVideoId) {
+      return [];
+    }
+
+    return parseSegmentsFromPanelJson(data);
+  } catch {
+    return [];
+  }
 }
 
 function readTranscriptLanguage(): string {
@@ -96,8 +285,8 @@ function hasCompleteTranscript(segments: BrowserTranscriptSegment[]): boolean {
 }
 
 /**
- * Reads transcript segments only if already accessible in YouTube's DOM.
- * Never automatically opens YouTube's transcript panel.
+ * Extracts legitimately available caption data in the background without
+ * opening YouTube's transcript panel, altering playback, or enabling subtitles.
  */
 export async function extractBrowserTranscript(
   expectedVideoId: string,
@@ -107,8 +296,18 @@ export async function extractBrowserTranscript(
     return null;
   }
 
-  const segments = readTranscriptSegmentsFromDom();
+  let segments = readTranscriptSegmentsFromDom();
   if (!hasCompleteTranscript(segments)) {
+    segments = await fetchSegmentsViaGetPanel(
+      expectedVideoId,
+      getCurrentVideoId
+    );
+  }
+
+  if (
+    getCurrentVideoId() !== expectedVideoId ||
+    !hasCompleteTranscript(segments)
+  ) {
     return null;
   }
 

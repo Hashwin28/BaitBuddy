@@ -3,7 +3,7 @@ import hashlib
 import requests
 
 MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024
-THUMBNAIL_TIMEOUT_SECONDS = 3.0
+THUMBNAIL_TIMEOUT_SECONDS = 2.0
 
 
 @dataclass
