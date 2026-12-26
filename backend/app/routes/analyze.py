@@ -8,7 +8,7 @@ from app.models.analysis import AnalysisResponse, AnalyzeRequest
 from app.services.ai_service import AIServiceError, analyze_video_transcript
 from app.services.transcript_service import (
     TranscriptServiceError,
-    fetch_transcript,
+    fetch_transcript_with_cache,
 )
 
 logger = logging.getLogger(__name__)
@@ -25,7 +25,9 @@ async def analyze_video(
 
     transcript_start = time.perf_counter()
     try:
-        transcript = await asyncio.to_thread(fetch_transcript, payload.video_id)
+        transcript, transcript_cache_hit = await asyncio.to_thread(
+            fetch_transcript_with_cache, payload.video_id
+        )
     except TranscriptServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     transcript_ms = (time.perf_counter() - transcript_start) * 1000
@@ -52,6 +54,12 @@ async def analyze_video(
     total_ms = (time.perf_counter() - total_start) * 1000
 
     response.headers["X-BaitBuddy-Model"] = execution.model
+    response.headers["X-BaitBuddy-Transcript-Cache"] = (
+        "HIT" if transcript_cache_hit else "MISS"
+    )
+    response.headers["X-BaitBuddy-Verdict-Cache"] = (
+        "HIT" if execution.cache_hit else "MISS"
+    )
     response.headers["X-BaitBuddy-Transcript-Ms"] = f"{transcript_ms:.1f}"
     response.headers["X-BaitBuddy-AI-Ms"] = f"{ai_ms:.1f}"
     response.headers["X-BaitBuddy-Total-Ms"] = f"{total_ms:.1f}"
@@ -63,9 +71,11 @@ async def analyze_video(
         response.headers["X-BaitBuddy-Total-Tokens"] = str(execution.total_tokens)
 
     logger.info(
-        "Analyzed video_id=%s model=%s transcript_ms=%.1f ai_ms=%.1f total_ms=%.1f tokens=%s",
+        "Analyzed video_id=%s model=%s transcript_cache=%s verdict_cache=%s transcript_ms=%.1f ai_ms=%.1f total_ms=%.1f tokens=%s",
         transcript.video_id,
         execution.model,
+        "HIT" if transcript_cache_hit else "MISS",
+        "HIT" if execution.cache_hit else "MISS",
         transcript_ms,
         ai_ms,
         total_ms,

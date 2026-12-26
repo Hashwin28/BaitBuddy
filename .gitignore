@@ -22,6 +22,14 @@ backend/venv/
 *.py[cod]
 *$py.class
 
+# SQLite cache databases
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+backend/data/
+
 # OS / IDE
 .DS_Store
 Thumbs.db

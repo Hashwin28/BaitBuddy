@@ -30,6 +30,25 @@ class Settings:
         return float(os.getenv("AI_TIMEOUT_SECONDS", "30"))
 
     @property
+    def cache_db_path(self) -> Path:
+        raw = os.getenv("CACHE_DB_PATH", "").strip()
+        if raw:
+            return Path(raw)
+        return BASE_DIR / "data" / "baitbuddy_cache.db"
+
+    @property
+    def transcript_cache_ttl_seconds(self) -> int:
+        return int(os.getenv("TRANSCRIPT_CACHE_TTL_SECONDS", str(7 * 24 * 60 * 60)))
+
+    @property
+    def verdict_cache_ttl_seconds(self) -> int:
+        return int(os.getenv("VERDICT_CACHE_TTL_SECONDS", str(24 * 60 * 60)))
+
+    @property
+    def youtube_cooldown_seconds(self) -> int:
+        return int(os.getenv("YOUTUBE_COOLDOWN_SECONDS", "60"))
+
+    @property
     def cors_origins(self) -> list[str]:
         raw_origins = os.getenv(
             "CORS_ORIGINS",

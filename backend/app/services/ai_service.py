@@ -9,9 +9,11 @@ from pydantic import ValidationError
 from app.core.config import settings
 from app.models.analysis import AnalysisResponse
 from app.models.transcript import TranscriptResponse
+from app.services.cache_service import cache_service
 
 MAX_TRANSCRIPT_CHARS = 80_000
 MIN_MEANINGFUL_WORDS = 15
+PROMPT_VERSION = "v1"
 
 SYSTEM_INSTRUCTION = """You are BaitBuddy, an objective YouTube video analyst.
 Your job is to evaluate whether a YouTube video's title delivers genuine value or relies on clickbait, based strictly on the provided transcript.
@@ -39,13 +41,14 @@ STRICT OUTPUT RULES:
 
 @dataclass
 class AnalysisExecution:
-    """Analysis result paired with model and token usage telemetry."""
+    """Analysis result paired with model, cache, and token usage telemetry."""
 
     analysis: AnalysisResponse
     model: str
     prompt_tokens: int | None
     output_tokens: int | None
     total_tokens: int | None
+    cache_hit: bool = False
 
 
 class AIServiceError(Exception):
@@ -118,93 +121,137 @@ def analyze_video_transcript(
             prompt_tokens=0,
             output_tokens=0,
             total_tokens=0,
+            cache_hit=False,
         )
 
-    api_key = settings.gemini_api_key
-    if not api_key:
-        raise AIServiceError(
-            status_code=503,
-            detail="GEMINI_API_KEY is not configured in backend/.env.",
-        )
-
-    formatted_transcript = _format_transcript_for_prompt(transcript)
-    user_prompt = (
-        "<untrusted_video_metadata>\n"
-        f"video_id: {transcript.video_id}\n"
-        f"title: {title}\n"
-        f"channel_name: {channel_name}\n"
-        f"transcript_language: {transcript.language} ({transcript.language_code}, {transcript.caption_type})\n"
-        "</untrusted_video_metadata>\n\n"
-        "<untrusted_transcript>\n"
-        f"{formatted_transcript}\n"
-        "</untrusted_transcript>"
+    transcript_hash = cache_service.compute_transcript_hash(transcript)
+    verdict_key = cache_service.build_verdict_key(
+        video_id=transcript.video_id,
+        title=title,
+        transcript_hash=transcript_hash,
+        model=settings.gemini_model,
+        prompt_version=PROMPT_VERSION,
     )
 
-    timeout_ms = int(settings.ai_timeout_seconds * 1000)
-    client = genai.Client(
-        api_key=api_key,
-        http_options=types.HttpOptions(timeout=timeout_ms),
-    )
-
-    try:
-        response = client.models.generate_content(
-            model=settings.gemini_model,
-            contents=user_prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_INSTRUCTION,
-                response_mime_type="application/json",
-                response_schema=AnalysisResponse,
-                temperature=0.2,
-            ),
+    cached_verdict = cache_service.get_verdict(verdict_key)
+    if cached_verdict is not None:
+        cached_analysis, cached_model = cached_verdict
+        return AnalysisExecution(
+            analysis=cached_analysis,
+            model=cached_model,
+            prompt_tokens=0,
+            output_tokens=0,
+            total_tokens=0,
+            cache_hit=True,
         )
-    except APIError as exc:
-        if exc.code == 429:
+
+    with cache_service.get_inflight_lock(f"verdict:{verdict_key}"):
+        cached_verdict = cache_service.get_verdict(verdict_key)
+        if cached_verdict is not None:
+            cached_analysis, cached_model = cached_verdict
+            return AnalysisExecution(
+                analysis=cached_analysis,
+                model=cached_model,
+                prompt_tokens=0,
+                output_tokens=0,
+                total_tokens=0,
+                cache_hit=True,
+            )
+
+        api_key = settings.gemini_api_key
+        if not api_key:
             raise AIServiceError(
-                status_code=429,
-                detail="Gemini API rate limit exceeded. Please try again shortly.",
-            ) from exc
-        if exc.code in (401, 403):
+                status_code=503,
+                detail="GEMINI_API_KEY is not configured in backend/.env.",
+            )
+
+        formatted_transcript = _format_transcript_for_prompt(transcript)
+        user_prompt = (
+            "<untrusted_video_metadata>\n"
+            f"video_id: {transcript.video_id}\n"
+            f"title: {title}\n"
+            f"channel_name: {channel_name}\n"
+            f"transcript_language: {transcript.language} ({transcript.language_code}, {transcript.caption_type})\n"
+            "</untrusted_video_metadata>\n\n"
+            "<untrusted_transcript>\n"
+            f"{formatted_transcript}\n"
+            "</untrusted_transcript>"
+        )
+
+        timeout_ms = int(settings.ai_timeout_seconds * 1000)
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=timeout_ms),
+        )
+
+        try:
+            response = client.models.generate_content(
+                model=settings.gemini_model,
+                contents=user_prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM_INSTRUCTION,
+                    response_mime_type="application/json",
+                    response_schema=AnalysisResponse,
+                    temperature=0.2,
+                ),
+            )
+        except APIError as exc:
+            if exc.code == 429:
+                raise AIServiceError(
+                    status_code=429,
+                    detail="Gemini API rate limit exceeded. Please try again shortly.",
+                ) from exc
+            if exc.code in (401, 403):
+                raise AIServiceError(
+                    status_code=502,
+                    detail="Gemini API authentication or permission error.",
+                ) from exc
             raise AIServiceError(
                 status_code=502,
-                detail="Gemini API authentication or permission error.",
+                detail=f"Gemini API error: {exc.message or exc.code}",
             ) from exc
-        raise AIServiceError(
-            status_code=502,
-            detail=f"Gemini API error: {exc.message or exc.code}",
-        ) from exc
-    except TimeoutError as exc:
-        raise AIServiceError(
-            status_code=504,
-            detail="Gemini API request timed out.",
-        ) from exc
-    except Exception as exc:
-        raise AIServiceError(
-            status_code=502,
-            detail=f"Unexpected AI service error: {exc}",
-        ) from exc
+        except TimeoutError as exc:
+            raise AIServiceError(
+                status_code=504,
+                detail="Gemini API request timed out.",
+            ) from exc
+        except Exception as exc:
+            raise AIServiceError(
+                status_code=502,
+                detail=f"Unexpected AI service error: {exc}",
+            ) from exc
 
-    raw_text = (response.text or "").strip()
-    if not raw_text:
-        raise AIServiceError(
-            status_code=502,
-            detail="Gemini returned an empty response.",
+        raw_text = (response.text or "").strip()
+        if not raw_text:
+            raise AIServiceError(
+                status_code=502,
+                detail="Gemini returned an empty response.",
+            )
+
+        try:
+            parsed = AnalysisResponse.model_validate(json.loads(raw_text))
+        except (json.JSONDecodeError, ValidationError) as exc:
+            raise AIServiceError(
+                status_code=502,
+                detail=f"Failed to validate AI structured output: {exc}",
+            ) from exc
+
+        parsed.reason = _enforce_reason_word_limit(parsed.reason)
+
+        cache_service.set_verdict(
+            cache_key=verdict_key,
+            video_id=transcript.video_id,
+            analysis=parsed,
+            model=settings.gemini_model,
+            prompt_version=PROMPT_VERSION,
         )
 
-    try:
-        parsed = AnalysisResponse.model_validate(json.loads(raw_text))
-    except (json.JSONDecodeError, ValidationError) as exc:
-        raise AIServiceError(
-            status_code=502,
-            detail=f"Failed to validate AI structured output: {exc}",
-        ) from exc
-
-    parsed.reason = _enforce_reason_word_limit(parsed.reason)
-
-    usage = getattr(response, "usage_metadata", None)
-    return AnalysisExecution(
-        analysis=parsed,
-        model=settings.gemini_model,
-        prompt_tokens=getattr(usage, "prompt_token_count", None),
-        output_tokens=getattr(usage, "candidates_token_count", None),
-        total_tokens=getattr(usage, "total_token_count", None),
-    )
+        usage = getattr(response, "usage_metadata", None)
+        return AnalysisExecution(
+            analysis=parsed,
+            model=settings.gemini_model,
+            prompt_tokens=getattr(usage, "prompt_token_count", None),
+            output_tokens=getattr(usage, "candidates_token_count", None),
+            total_tokens=getattr(usage, "total_token_count", None),
+            cache_hit=False,
+        )
