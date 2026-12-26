@@ -1,0 +1,1 @@
+"""BaitBuddy FastAPI application package."""
