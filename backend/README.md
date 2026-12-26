@@ -48,4 +48,5 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 
 - `GET /` — Welcome message
 - `GET /health` — Health check (`{"status": "healthy"}`)
+- `GET /api/transcript/{video_id}` — Extract structured YouTube transcript (language, caption type, full text, timestamped segments)
 - `GET /docs` — Interactive Swagger UI documentation
