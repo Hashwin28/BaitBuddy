@@ -16,27 +16,15 @@ import {
   type TranscriptForAnalysis,
   validateGeminiApiKey,
 } from './geminiService';
+import { getCachedTranscript, setCachedTranscript } from './transcriptCache';
 
-const API_TRANSCRIPT_URL = 'http://127.0.0.1:8000/api/transcript';
 const REQUEST_TIMEOUT_MS = 45000;
-const COOLDOWN_FALLBACK_MS = 60000;
 const STORAGE_KEY_API = 'bb_gemini_api_key';
-
-let youtubeCooldownUntil = 0;
 
 if (chrome.storage?.local?.setAccessLevel) {
   void chrome.storage.local
     .setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
     .catch(() => {});
-}
-
-interface BackendTranscriptPayload {
-  video_id: string;
-  language: string;
-  language_code: string;
-  caption_type: string;
-  full_text: string;
-  segments: Array<{ start: number; duration: number; text: string }>;
 }
 
 interface InternalTabEntry {
@@ -146,8 +134,8 @@ function buildInsufficientEvidenceResult(reason: string): AnalysisResult {
     confidence: 20,
     reason,
     summary: [
-      'Transcript could not be retrieved from the backend or YouTube UI.',
-      'Captions may be disabled, unavailable, or temporarily rate-limited.',
+      'Transcript could not be retrieved from YouTube captions.',
+      'Captions may be disabled, unavailable, or temporarily restricted.',
     ],
     useful_timestamp: null,
     content_quality: 'low',
@@ -155,48 +143,6 @@ function buildInsufficientEvidenceResult(reason: string): AnalysisResult {
     thumbnail_reason: 'Thumbnail not evaluated due to missing transcript.',
     thumbnail_alignment: 'unknown',
   };
-}
-
-async function fetchBackendTranscript(
-  videoId: string,
-  signal: AbortSignal
-): Promise<{
-  transcript: TranscriptForAnalysis | null;
-  status: number;
-  offline: boolean;
-}> {
-  try {
-    const resp = await fetch(
-      `${API_TRANSCRIPT_URL}/${encodeURIComponent(videoId)}`,
-      { method: 'GET', signal }
-    );
-    if (resp.status === 429) {
-      youtubeCooldownUntil = Date.now() + COOLDOWN_FALLBACK_MS;
-      return { transcript: null, status: 429, offline: false };
-    }
-    if (!resp.ok) {
-      return { transcript: null, status: resp.status, offline: false };
-    }
-    const data = (await resp.json()) as BackendTranscriptPayload;
-    return {
-      status: 200,
-      offline: false,
-      transcript: {
-        videoId: data.video_id,
-        language: data.language,
-        languageCode: data.language_code,
-        captionType: data.caption_type,
-        sourceScope: 'backend',
-        fullText: data.full_text,
-        segments: data.segments,
-      },
-    };
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw err;
-    }
-    return { transcript: null, status: 0, offline: true };
-  }
 }
 
 function toBrowserTranscriptForAnalysis(
@@ -216,24 +162,18 @@ function toBrowserTranscriptForAnalysis(
 
 async function resolveTranscript(
   tabId: number,
-  videoId: string,
-  signal: AbortSignal
+  videoId: string
 ): Promise<TranscriptForAnalysis | null> {
-  if (Date.now() < youtubeCooldownUntil) {
-    const browserFirst = await requestBrowserTranscript(tabId, videoId);
-    if (browserFirst && browserFirst.segments.length > 0) {
-      return toBrowserTranscriptForAnalysis(videoId, browserFirst);
-    }
+  const cached = await getCachedTranscript(videoId);
+  if (cached && cached.segments.length > 0) {
+    return cached;
   }
 
-  const backendRes = await fetchBackendTranscript(videoId, signal);
-  if (backendRes.transcript) {
-    return backendRes.transcript;
-  }
-
-  const browserFallback = await requestBrowserTranscript(tabId, videoId);
-  if (browserFallback && browserFallback.segments.length > 0) {
-    return toBrowserTranscriptForAnalysis(videoId, browserFallback);
+  const browserTranscript = await requestBrowserTranscript(tabId, videoId);
+  if (browserTranscript && browserTranscript.segments.length > 0) {
+    const normalized = toBrowserTranscriptForAnalysis(videoId, browserTranscript);
+    await setCachedTranscript(videoId, normalized);
+    return normalized;
   }
 
   return null;
@@ -286,7 +226,7 @@ async function runAnalysis(tabId: number, metadata: VideoMetadata): Promise<void
 
   try {
     const [transcript, thumbnail] = await Promise.all([
-      resolveTranscript(tabId, metadata.videoId, controller.signal),
+      resolveTranscript(tabId, metadata.videoId),
       fetchThumbnailData(metadata.videoId),
     ]);
 

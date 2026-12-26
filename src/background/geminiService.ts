@@ -9,6 +9,7 @@ export const PROMPT_VERSION = 'v4';
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const VERDICT_CACHE_PREFIX = 'bb_verdict_v4_';
 const VERDICT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_VERDICT_ENTRIES = 100;
 const MAX_TRANSCRIPT_CHARS = 80_000;
 const MIN_MEANINGFUL_WORDS = 15;
 const THUMBNAIL_TIMEOUT_MS = 2000;
@@ -287,11 +288,43 @@ async function setCachedVerdict(
   analysis: AnalysisResult
 ): Promise<void> {
   const storageKey = `${VERDICT_CACHE_PREFIX}${cacheKey}`;
+  const now = Date.now();
   const entry: CachedVerdictEntry = {
     analysis,
-    expiresAt: Date.now() + VERDICT_CACHE_TTL_MS,
+    expiresAt: now + VERDICT_CACHE_TTL_MS,
   };
-  await chrome.storage.local.set({ [storageKey]: entry });
+
+  try {
+    const all = await chrome.storage.local.get(null);
+    const expiredKeys: string[] = [];
+    const active: Array<{ key: string; expiresAt: number }> = [];
+
+    for (const [k, v] of Object.entries(all)) {
+      if (!k.startsWith(VERDICT_CACHE_PREFIX) || k === storageKey) continue;
+      const item = v as Partial<CachedVerdictEntry> | undefined;
+      if (!item || !item.expiresAt || item.expiresAt <= now) {
+        expiredKeys.push(k);
+      } else {
+        active.push({ key: k, expiresAt: item.expiresAt });
+      }
+    }
+
+    if (expiredKeys.length > 0) {
+      await chrome.storage.local.remove(expiredKeys);
+    }
+
+    if (active.length >= MAX_VERDICT_ENTRIES) {
+      active.sort((a, b) => a.expiresAt - b.expiresAt);
+      const excess = active.slice(0, active.length - MAX_VERDICT_ENTRIES + 1);
+      if (excess.length > 0) {
+        await chrome.storage.local.remove(excess.map((e) => e.key));
+      }
+    }
+
+    await chrome.storage.local.set({ [storageKey]: entry });
+  } catch {
+    // Do not fail analysis if local cache write hits quota
+  }
 }
 
 export async function analyzeWithGeminiByok(

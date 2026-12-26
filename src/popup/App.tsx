@@ -454,7 +454,7 @@ export function App() {
             </form>
 
             <p className="text-[10px] leading-snug text-zinc-500">
-              Stored locally via <code className="text-zinc-400">chrome.storage.local</code> (not encrypted). Never sent to BaitBuddy&apos;s backend.
+              API keys are stored locally via <code className="text-zinc-400">chrome.storage.local</code> (not encrypted) and sent only to Google Gemini.
             </p>
           </section>
         ) : (
