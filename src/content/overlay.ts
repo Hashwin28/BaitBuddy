@@ -8,6 +8,10 @@ import type { AnalysisResult } from '../shared/types';
 
 const HOST_ID = 'baitbuddy-player-overlay';
 const AUTO_MINIMIZE_MS = 5_000;
+const ANALYZING_LINES = [
+  'Hold up, let me cook...',
+  'Hold up, lemme check.',
+] as const;
 
 export class BaitBuddyOverlay {
   private hostEl: HTMLDivElement | null = null;
@@ -43,7 +47,9 @@ export class BaitBuddyOverlay {
     this.currentVideoId = videoId;
     this.minimized = false;
     this.clearMinimizeTimer();
-    this.renderState('analyzing', 'Reading transcript for clickbait...', null);
+    const line =
+      ANALYZING_LINES[Math.floor(Math.random() * ANALYZING_LINES.length)];
+    this.renderState('analyzing', line, null);
   }
 
   public showResult(videoId: string, analysis: AnalysisResult): void {
@@ -60,7 +66,7 @@ export class BaitBuddyOverlay {
     this.currentVideoId = videoId;
     this.minimized = false;
     // Never display technical errors on the video; detailed errors remain in the popup
-    this.renderState('error', 'Insufficient information to verify this video.', null);
+    this.renderState('error', "Can't judge this one, chief.", null);
     this.scheduleAutoMinimize();
   }
 

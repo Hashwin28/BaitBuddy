@@ -14,7 +14,7 @@ from app.services.thumbnail_service import FetchedThumbnail
 
 MAX_TRANSCRIPT_CHARS = 80_000
 MIN_MEANINGFUL_WORDS = 15
-PROMPT_VERSION = "v3"
+PROMPT_VERSION = "v4"
 
 _client_cache: dict[tuple[str, int], genai.Client] = {}
 
@@ -55,7 +55,12 @@ STRICT OUTPUT RULES:
 - `useful_timestamp` MUST be an integer second from the transcript markers (or `null`).
 - If captions are inadequate, mostly music/noise, or too short to evaluate, return `verdict: "insufficient_evidence"`, `useful_timestamp: null`, and low confidence.
 - Transcripts may be in any language (English, Hindi, regional, etc.); analyze them accurately and write `reason`, `thumbnail_reason`, and `summary` in clear English.
-- `reason` MUST be a complete, natural sentence of 5 to 9 words (strictly under 10 words, never cut off mid-thought).
+- `reason` MUST be a complete, punchy, playful sentence of 3 to 9 words (strictly <= 10 words, never cut off mid-thought). Match this Cheems tone:
+  - Not Clickbait: "Bro actually cooked.", "No cap, this one's worth it.", "Bro actually delivered. Worth watching.", "Straight to the point. Zero yap."
+  - Partially Misleading: "Lowkey useful, but too much yapping.", "Decent stuff, but bro yaps a lot.", "Skip to 4:32. Thank me later."
+  - Clickbait: "Bro sold us a dream 💀", "All hype. Zero substance. Skip it.", "That thumbnail did some heavy lifting.", "Bro promised internships, delivered motivation."
+  - Unable to Verify: "Can't judge this one, chief."
+- Prioritize video-specific feedback and factual accuracy over generic catchphrases; avoid repeating the exact same phrasing across videos. If you mention a skip timestamp in `reason`, it MUST match `useful_timestamp`.
 - `summary` MUST contain 3 concise points (or 1-3 if evidence is limited).
 """
 
@@ -148,7 +153,7 @@ def analyze_video_transcript(
                 verdict="insufficient_evidence",
                 clickbait_score=0,
                 confidence=20,
-                reason="Captions are too short or lack enough spoken detail to judge.",
+                reason="Can't judge this one, chief.",
                 summary=[
                     "The available captions contain minimal spoken content.",
                     "There is not enough transcript evidence to verify the title.",

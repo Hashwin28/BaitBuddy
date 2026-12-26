@@ -62,6 +62,17 @@ export interface BrowserTranscriptResponse {
   transcript: BrowserTranscriptPayload | null;
 }
 
+export interface ApiKeyStatusResponse {
+  hasKey: boolean;
+  maskedKey: string | null;
+}
+
+export interface ValidateKeyResponse {
+  ok: boolean;
+  error?: string;
+  maskedKey?: string;
+}
+
 export type ExtensionMessage =
   | { type: 'GET_VIDEO_METADATA' }
   | { type: 'VIDEO_METADATA_UPDATED'; payload: VideoMetadata | null }
@@ -70,7 +81,10 @@ export type ExtensionMessage =
   | { type: 'SEEK_VIDEO'; timestamp: number }
   | { type: 'GET_TAB_STATE'; tabId: number }
   | { type: 'RETRY_ANALYSIS'; tabId: number }
-  | { type: 'TAB_STATE_UPDATED'; tabId: number; state: TabAnalysisState };
+  | { type: 'TAB_STATE_UPDATED'; tabId: number; state: TabAnalysisState }
+  | { type: 'GET_API_KEY_STATUS' }
+  | { type: 'VALIDATE_AND_SAVE_API_KEY'; apiKey: string }
+  | { type: 'DELETE_API_KEY' };
 
 export interface VideoMetadataResponse {
   metadata: VideoMetadata | null;

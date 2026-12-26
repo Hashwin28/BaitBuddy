@@ -16,31 +16,31 @@ const MOCK_SCENARIOS: MockScenario[] = [
   {
     mood: 'analyzing',
     title: 'Analyzing',
-    reason: 'Checking video transcript...',
+    reason: 'Hold up, let me cook...',
     usefulTimestamp: null,
   },
   {
     mood: 'worth_watching',
     title: 'Not Clickbait',
-    reason: 'Clear explanation with practical examples.',
+    reason: 'Bro actually cooked.',
     usefulTimestamp: 163,
   },
   {
     mood: 'partially_misleading',
     title: 'Partially Misleading',
-    reason: 'Useful comparison starts at 6:32.',
+    reason: 'Lowkey useful, but too much yapping.',
     usefulTimestamp: 392,
   },
   {
     mood: 'clickbait',
     title: 'Clickbait',
-    reason: 'Promises internships but provides generic advice.',
+    reason: 'All hype. Zero substance. Skip it.',
     usefulTimestamp: null,
   },
   {
     mood: 'insufficient_evidence',
     title: 'Unable to Verify',
-    reason: 'Insufficient information.',
+    reason: "Can't judge this one, chief.",
     usefulTimestamp: null,
   },
 ];

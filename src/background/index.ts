@@ -1,18 +1,43 @@
 import type {
   AnalysisResult,
+  ApiKeyStatusResponse,
   BrowserTranscriptPayload,
   BrowserTranscriptResponse,
   ExtensionMessage,
   TabAnalysisState,
   TabStateResponse,
+  ValidateKeyResponse,
   VideoMetadata,
 } from '../shared/types';
+import {
+  analyzeWithGeminiByok,
+  fetchThumbnailData,
+  maskApiKey,
+  type TranscriptForAnalysis,
+  validateGeminiApiKey,
+} from './geminiService';
 
-const API_ANALYZE_URL = 'http://127.0.0.1:8000/api/analyze';
+const API_TRANSCRIPT_URL = 'http://127.0.0.1:8000/api/transcript';
 const REQUEST_TIMEOUT_MS = 45000;
 const COOLDOWN_FALLBACK_MS = 60000;
+const STORAGE_KEY_API = 'bb_gemini_api_key';
 
 let youtubeCooldownUntil = 0;
+
+if (chrome.storage?.local?.setAccessLevel) {
+  void chrome.storage.local
+    .setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
+    .catch(() => {});
+}
+
+interface BackendTranscriptPayload {
+  video_id: string;
+  language: string;
+  language_code: string;
+  caption_type: string;
+  full_text: string;
+  segments: Array<{ start: number; duration: number; text: string }>;
+}
 
 interface InternalTabEntry {
   state: TabAnalysisState;
@@ -43,6 +68,12 @@ function getOrCreateEntry(tabId: number): InternalTabEntry {
     tabStates.set(tabId, entry);
   }
   return entry;
+}
+
+async function getStoredApiKey(): Promise<string | null> {
+  const data = await chrome.storage.local.get(STORAGE_KEY_API);
+  const raw = data[STORAGE_KEY_API];
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
 }
 
 function broadcastTabState(tabId: number, state: TabAnalysisState): void {
@@ -126,36 +157,86 @@ function buildInsufficientEvidenceResult(reason: string): AnalysisResult {
   };
 }
 
-async function postAnalyze(
-  metadata: VideoMetadata,
-  signal: AbortSignal,
-  browserTranscript?: BrowserTranscriptPayload
-): Promise<Response> {
-  return fetch(API_ANALYZE_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      video_id: metadata.videoId,
-      title: metadata.title,
-      channel_name: metadata.channelName,
-      ...(browserTranscript ? { browser_transcript: browserTranscript } : {}),
-    }),
-    signal,
-  });
+async function fetchBackendTranscript(
+  videoId: string,
+  signal: AbortSignal
+): Promise<{
+  transcript: TranscriptForAnalysis | null;
+  status: number;
+  offline: boolean;
+}> {
+  try {
+    const resp = await fetch(
+      `${API_TRANSCRIPT_URL}/${encodeURIComponent(videoId)}`,
+      { method: 'GET', signal }
+    );
+    if (resp.status === 429) {
+      youtubeCooldownUntil = Date.now() + COOLDOWN_FALLBACK_MS;
+      return { transcript: null, status: 429, offline: false };
+    }
+    if (!resp.ok) {
+      return { transcript: null, status: resp.status, offline: false };
+    }
+    const data = (await resp.json()) as BackendTranscriptPayload;
+    return {
+      status: 200,
+      offline: false,
+      transcript: {
+        videoId: data.video_id,
+        language: data.language,
+        languageCode: data.language_code,
+        captionType: data.caption_type,
+        sourceScope: 'backend',
+        fullText: data.full_text,
+        segments: data.segments,
+      },
+    };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    return { transcript: null, status: 0, offline: true };
+  }
 }
 
-async function readErrorDetail(response: Response): Promise<string> {
-  try {
-    const errBody = (await response.json()) as { detail?: string };
-    if (errBody?.detail) {
-      return errBody.detail;
+function toBrowserTranscriptForAnalysis(
+  videoId: string,
+  bt: BrowserTranscriptPayload
+): TranscriptForAnalysis {
+  return {
+    videoId,
+    language: bt.language,
+    languageCode: bt.language_code,
+    captionType: bt.is_generated ? 'auto-generated' : 'manual',
+    sourceScope: 'browser',
+    fullText: bt.segments.map((s) => s.text).join(' ').trim(),
+    segments: bt.segments,
+  };
+}
+
+async function resolveTranscript(
+  tabId: number,
+  videoId: string,
+  signal: AbortSignal
+): Promise<TranscriptForAnalysis | null> {
+  if (Date.now() < youtubeCooldownUntil) {
+    const browserFirst = await requestBrowserTranscript(tabId, videoId);
+    if (browserFirst && browserFirst.segments.length > 0) {
+      return toBrowserTranscriptForAnalysis(videoId, browserFirst);
     }
-  } catch {
-    // Ignore JSON parse failure
   }
-  return `Server returned HTTP ${response.status}.`;
+
+  const backendRes = await fetchBackendTranscript(videoId, signal);
+  if (backendRes.transcript) {
+    return backendRes.transcript;
+  }
+
+  const browserFallback = await requestBrowserTranscript(tabId, videoId);
+  if (browserFallback && browserFallback.segments.length > 0) {
+    return toBrowserTranscriptForAnalysis(videoId, browserFallback);
+  }
+
+  return null;
 }
 
 async function runAnalysis(tabId: number, metadata: VideoMetadata): Promise<void> {
@@ -165,6 +246,19 @@ async function runAnalysis(tabId: number, metadata: VideoMetadata): Promise<void
     entry.state.videoId === metadata.videoId &&
     (entry.state.status === 'analyzing' || entry.state.status === 'completed')
   ) {
+    return;
+  }
+
+  const apiKey = await getStoredApiKey();
+  if (!apiKey) {
+    entry.state = {
+      videoId: metadata.videoId,
+      metadata,
+      status: 'error',
+      analysis: null,
+      error: 'Gemini API key not configured. Add your key in the BaitBuddy popup.',
+    };
+    broadcastTabState(tabId, entry.state);
     return;
   }
 
@@ -191,87 +285,40 @@ async function runAnalysis(tabId: number, metadata: VideoMetadata): Promise<void
     entry.state.videoId !== metadata.videoId;
 
   try {
-    let response: Response;
-    if (Date.now() < youtubeCooldownUntil) {
-      const preExtracted = await requestBrowserTranscript(tabId, metadata.videoId);
-      if (isStale()) {
-        self.clearTimeout(timeoutId);
-        return;
-      }
-      response = await postAnalyze(
-        metadata,
-        controller.signal,
-        preExtracted && preExtracted.segments.length > 0 ? preExtracted : undefined
-      );
-    } else {
-      response = await postAnalyze(metadata, controller.signal);
-    }
+    const [transcript, thumbnail] = await Promise.all([
+      resolveTranscript(tabId, metadata.videoId, controller.signal),
+      fetchThumbnailData(metadata.videoId),
+    ]);
 
     if (isStale()) {
       self.clearTimeout(timeoutId);
       return;
     }
 
-    // Attempt browser-side UI transcript fallback when backend transcript fails (429 / 404 / 502)
-    if (!response.ok && (response.status === 429 || response.status === 404 || response.status === 502)) {
-      if (response.status === 429) {
-        youtubeCooldownUntil = Date.now() + COOLDOWN_FALLBACK_MS;
-      }
-      const backendDetail = await readErrorDetail(response);
-      const browserTranscript = await requestBrowserTranscript(
-        tabId,
-        metadata.videoId
-      );
-
-      if (isStale()) {
-        self.clearTimeout(timeoutId);
-        return;
-      }
-
-      if (browserTranscript && browserTranscript.segments.length > 0) {
-        response = await postAnalyze(
-          metadata,
-          controller.signal,
-          browserTranscript
-        );
-        if (isStale()) {
-          self.clearTimeout(timeoutId);
-          return;
-        }
-      } else {
-        self.clearTimeout(timeoutId);
-        entry.abortController = null;
-        entry.state = {
-          ...entry.state,
-          status: 'completed',
-          analysis: buildInsufficientEvidenceResult(
-            response.status === 429
-              ? 'Transcript unavailable due to YouTube rate limit and no UI captions found.'
-              : backendDetail
-          ),
-          error: null,
-        };
-        broadcastTabState(tabId, entry.state);
-        return;
-      }
-    }
-
-    self.clearTimeout(timeoutId);
-
-    if (!response.ok) {
-      const errorDetail = await readErrorDetail(response);
+    if (!transcript) {
+      self.clearTimeout(timeoutId);
       entry.abortController = null;
       entry.state = {
         ...entry.state,
-        status: 'error',
-        analysis: null,
-        error: errorDetail,
+        status: 'completed',
+        analysis: buildInsufficientEvidenceResult(
+          "Can't judge this one, chief."
+        ),
+        error: null,
       };
       broadcastTabState(tabId, entry.state);
       return;
     }
 
-    const analysis = (await response.json()) as AnalysisResult;
+    const analysis = await analyzeWithGeminiByok(
+      apiKey,
+      metadata,
+      transcript,
+      thumbnail,
+      controller.signal
+    );
+
+    self.clearTimeout(timeoutId);
 
     if (isStale()) {
       return;
@@ -294,9 +341,13 @@ async function runAnalysis(tabId: number, metadata: VideoMetadata): Promise<void
 
     entry.abortController = null;
     const isAbort = err instanceof DOMException && err.name === 'AbortError';
-    const message = isAbort
-      ? 'Analysis timed out. Please try again.'
-      : 'Cannot reach BaitBuddy backend at http://127.0.0.1:8000.';
+    let message = 'Analysis failed. Please try again.';
+    if (isAbort) {
+      message = 'Analysis timed out. Please try again.';
+    } else if (err instanceof Error) {
+      const idx = err.message.indexOf(':');
+      message = idx !== -1 ? err.message.slice(idx + 1) : err.message;
+    }
 
     entry.state = {
       ...entry.state,
@@ -345,7 +396,9 @@ chrome.runtime.onMessage.addListener(
   (
     message: ExtensionMessage,
     sender: chrome.runtime.MessageSender,
-    sendResponse: (response: TabStateResponse) => void
+    sendResponse: (
+      response: TabStateResponse | ApiKeyStatusResponse | ValidateKeyResponse
+    ) => void
   ) => {
     const senderTabId = sender.tab?.id;
 
@@ -378,6 +431,36 @@ chrome.runtime.onMessage.addListener(
       }
       sendResponse({ state: entry ? entry.state : createEmptyState() });
       return false;
+    }
+
+    if (message.type === 'GET_API_KEY_STATUS') {
+      void getStoredApiKey().then((key) => {
+        sendResponse({
+          hasKey: Boolean(key),
+          maskedKey: key ? maskApiKey(key) : null,
+        });
+      });
+      return true;
+    }
+
+    if (message.type === 'VALIDATE_AND_SAVE_API_KEY') {
+      const cleanKey = message.apiKey.trim();
+      void validateGeminiApiKey(cleanKey).then(async (result) => {
+        if (!result.ok) {
+          sendResponse({ ok: false, error: result.error });
+          return;
+        }
+        await chrome.storage.local.set({ [STORAGE_KEY_API]: cleanKey });
+        sendResponse({ ok: true, maskedKey: maskApiKey(cleanKey) });
+      });
+      return true;
+    }
+
+    if (message.type === 'DELETE_API_KEY') {
+      void chrome.storage.local.remove(STORAGE_KEY_API).then(() => {
+        sendResponse({ hasKey: false, maskedKey: null });
+      });
+      return true;
     }
 
     return false;

@@ -274,8 +274,8 @@ export function buildOverlayMarkup(options: {
   const theme = MOOD_THEMES[options.mood];
   const safeReason =
     options.mood === 'error' || options.mood === 'insufficient_evidence'
-      ? 'Insufficient information to verify this video.'
-      : truncateUnderTenWords(options.reason, 9);
+      ? "Can't judge this one, chief."
+      : truncateUnderTenWords(options.reason, 10);
   const imgSrc = options.avatarUrl ?? resolveCheemsUrl();
 
   const markup = `
