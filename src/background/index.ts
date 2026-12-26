@@ -1,5 +1,7 @@
 import type {
   AnalysisResult,
+  BrowserTranscriptPayload,
+  BrowserTranscriptResponse,
   ExtensionMessage,
   TabAnalysisState,
   TabStateResponse,
@@ -72,10 +74,87 @@ function cancelInFlightRequest(entry: InternalTabEntry): void {
   entry.requestId += 1;
 }
 
+function requestBrowserTranscript(
+  tabId: number,
+  videoId: string
+): Promise<BrowserTranscriptPayload | null> {
+  return new Promise((resolve) => {
+    try {
+      const msg: ExtensionMessage = {
+        type: 'EXTRACT_BROWSER_TRANSCRIPT',
+        videoId,
+      };
+      chrome.tabs.sendMessage(
+        tabId,
+        msg,
+        (response?: BrowserTranscriptResponse) => {
+          if (chrome.runtime.lastError || !response) {
+            resolve(null);
+            return;
+          }
+          if (response.videoId !== videoId) {
+            resolve(null);
+            return;
+          }
+          resolve(response.transcript);
+        }
+      );
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function buildInsufficientEvidenceResult(reason: string): AnalysisResult {
+  return {
+    verdict: 'insufficient_evidence',
+    clickbait_score: 0,
+    confidence: 20,
+    reason,
+    summary: [
+      'Transcript could not be retrieved from the backend or YouTube UI.',
+      'Captions may be disabled, unavailable, or temporarily rate-limited.',
+    ],
+    useful_timestamp: null,
+    content_quality: 'low',
+  };
+}
+
+async function postAnalyze(
+  metadata: VideoMetadata,
+  signal: AbortSignal,
+  browserTranscript?: BrowserTranscriptPayload
+): Promise<Response> {
+  return fetch(API_ANALYZE_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      video_id: metadata.videoId,
+      title: metadata.title,
+      channel_name: metadata.channelName,
+      ...(browserTranscript ? { browser_transcript: browserTranscript } : {}),
+    }),
+    signal,
+  });
+}
+
+async function readErrorDetail(response: Response): Promise<string> {
+  try {
+    const errBody = (await response.json()) as { detail?: string };
+    if (errBody?.detail) {
+      return errBody.detail;
+    }
+  } catch {
+    // Ignore JSON parse failure
+  }
+  return `Server returned HTTP ${response.status}.`;
+}
+
 async function runAnalysis(tabId: number, metadata: VideoMetadata): Promise<void> {
   const entry = getOrCreateEntry(tabId);
 
-  // Prevent duplicate requests for the same video if already analyzing or completed
   if (
     entry.state.videoId === metadata.videoId &&
     (entry.state.status === 'analyzing' || entry.state.status === 'completed')
@@ -101,41 +180,63 @@ async function runAnalysis(tabId: number, metadata: VideoMetadata): Promise<void
     controller.abort();
   }, REQUEST_TIMEOUT_MS);
 
+  const isStale = () =>
+    entry.requestId !== currentRequestId ||
+    entry.state.videoId !== metadata.videoId;
+
   try {
-    const response = await fetch(API_ANALYZE_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        video_id: metadata.videoId,
-        title: metadata.title,
-        channel_name: metadata.channelName,
-      }),
-      signal: controller.signal,
-    });
+    let response = await postAnalyze(metadata, controller.signal);
 
-    self.clearTimeout(timeoutId);
-
-    // Ignore stale response if tab navigated or closed while waiting
-    if (
-      entry.requestId !== currentRequestId ||
-      entry.state.videoId !== metadata.videoId
-    ) {
+    if (isStale()) {
+      self.clearTimeout(timeoutId);
       return;
     }
 
-    if (!response.ok) {
-      let errorDetail = `Server returned HTTP ${response.status}.`;
-      try {
-        const errBody = (await response.json()) as { detail?: string };
-        if (errBody?.detail) {
-          errorDetail = errBody.detail;
-        }
-      } catch {
-        // Keep default HTTP status message
+    // Attempt browser-side UI transcript fallback when backend transcript fails (429 / 404 / 502)
+    if (!response.ok && (response.status === 429 || response.status === 404 || response.status === 502)) {
+      const backendDetail = await readErrorDetail(response);
+      const browserTranscript = await requestBrowserTranscript(
+        tabId,
+        metadata.videoId
+      );
+
+      if (isStale()) {
+        self.clearTimeout(timeoutId);
+        return;
       }
 
+      if (browserTranscript && browserTranscript.segments.length > 0) {
+        response = await postAnalyze(
+          metadata,
+          controller.signal,
+          browserTranscript
+        );
+        if (isStale()) {
+          self.clearTimeout(timeoutId);
+          return;
+        }
+      } else {
+        self.clearTimeout(timeoutId);
+        entry.abortController = null;
+        entry.state = {
+          ...entry.state,
+          status: 'completed',
+          analysis: buildInsufficientEvidenceResult(
+            response.status === 429
+              ? 'Transcript unavailable due to YouTube rate limit and no UI captions found.'
+              : backendDetail
+          ),
+          error: null,
+        };
+        broadcastTabState(tabId, entry.state);
+        return;
+      }
+    }
+
+    self.clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      const errorDetail = await readErrorDetail(response);
       entry.abortController = null;
       entry.state = {
         ...entry.state,
@@ -149,10 +250,7 @@ async function runAnalysis(tabId: number, metadata: VideoMetadata): Promise<void
 
     const analysis = (await response.json()) as AnalysisResult;
 
-    if (
-      entry.requestId !== currentRequestId ||
-      entry.state.videoId !== metadata.videoId
-    ) {
+    if (isStale()) {
       return;
     }
 
@@ -167,10 +265,7 @@ async function runAnalysis(tabId: number, metadata: VideoMetadata): Promise<void
   } catch (err) {
     self.clearTimeout(timeoutId);
 
-    if (
-      entry.requestId !== currentRequestId ||
-      entry.state.videoId !== metadata.videoId
-    ) {
+    if (isStale()) {
       return;
     }
 

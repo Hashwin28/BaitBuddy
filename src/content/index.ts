@@ -1,9 +1,11 @@
 import type {
+  BrowserTranscriptResponse,
   ExtensionMessage,
   VideoMetadata,
   VideoMetadataResponse,
 } from '../shared/types';
 import { BaitBuddyOverlay } from './overlay';
+import { extractBrowserTranscript } from './transcriptFallback';
 
 const LOG_PREFIX = '[BaitBuddy]';
 const MAX_WAIT_MS = 15000;
@@ -458,7 +460,9 @@ chrome.runtime.onMessage.addListener(
   (
     message: ExtensionMessage,
     _sender: chrome.runtime.MessageSender,
-    sendResponse: (response: VideoMetadataResponse | { ok: boolean }) => void
+    sendResponse: (
+      response: VideoMetadataResponse | BrowserTranscriptResponse | { ok: boolean }
+    ) => void
   ) => {
     if (message.type === 'GET_VIDEO_METADATA') {
       const videoId = getWatchVideoId();
@@ -480,6 +484,15 @@ chrome.runtime.onMessage.addListener(
         sendResponse({ metadata: null });
       }
       return false;
+    }
+
+    if (message.type === 'EXTRACT_BROWSER_TRANSCRIPT') {
+      void extractBrowserTranscript(message.videoId, getWatchVideoId).then(
+        (transcript) => {
+          sendResponse({ videoId: message.videoId, transcript });
+        }
+      );
+      return true;
     }
 
     if (message.type === 'SEEK_VIDEO') {

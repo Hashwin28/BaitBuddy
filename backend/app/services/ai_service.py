@@ -101,6 +101,7 @@ def analyze_video_transcript(
     title: str,
     channel_name: str,
     transcript: TranscriptResponse,
+    source_scope: str = "backend",
 ) -> AnalysisExecution:
     """Analyze a YouTube transcript with Gemini Flash and return validated JSON."""
     if _count_meaningful_words(transcript.full_text) < MIN_MEANINGFUL_WORDS:
@@ -131,6 +132,7 @@ def analyze_video_transcript(
         transcript_hash=transcript_hash,
         model=settings.gemini_model,
         prompt_version=PROMPT_VERSION,
+        source_scope=source_scope,
     )
 
     cached_verdict = cache_service.get_verdict(verdict_key)

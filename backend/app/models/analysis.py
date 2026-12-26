@@ -1,5 +1,5 @@
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 VerdictType = Literal[
@@ -11,6 +11,38 @@ VerdictType = Literal[
 
 ContentQualityType = Literal["high", "medium", "low"]
 
+MAX_BROWSER_TRANSCRIPT_CHARS = 150_000
+
+
+class BrowserTranscriptSegment(BaseModel):
+    """A single untrusted transcript segment supplied by the browser UI fallback."""
+
+    start: float = Field(..., ge=0.0, le=86400.0)
+    duration: float = Field(default=0.0, ge=0.0, le=3600.0)
+    text: str = Field(..., min_length=1, max_length=1000)
+
+
+class BrowserTranscriptInput(BaseModel):
+    """Validated browser-extracted transcript payload."""
+
+    language: str = Field(default="Unknown", min_length=1, max_length=64)
+    language_code: str = Field(default="und", min_length=1, max_length=16)
+    is_generated: bool = Field(default=True)
+    segments: list[BrowserTranscriptSegment] = Field(
+        ...,
+        min_length=1,
+        max_length=5000,
+    )
+
+    @model_validator(mode="after")
+    def validate_total_size(self) -> "BrowserTranscriptInput":
+        total_chars = sum(len(seg.text) for seg in self.segments)
+        if total_chars > MAX_BROWSER_TRANSCRIPT_CHARS:
+            raise ValueError(
+                f"Browser transcript exceeds maximum allowed size ({MAX_BROWSER_TRANSCRIPT_CHARS} chars)."
+            )
+        return self
+
 
 class AnalyzeRequest(BaseModel):
     """Request payload for POST /api/analyze."""
@@ -18,6 +50,10 @@ class AnalyzeRequest(BaseModel):
     video_id: str = Field(..., min_length=1, description="11-character YouTube video ID")
     title: str = Field(..., min_length=1, max_length=300, description="Video title")
     channel_name: str = Field(..., min_length=1, max_length=200, description="Channel name")
+    browser_transcript: BrowserTranscriptInput | None = Field(
+        default=None,
+        description="Optional fallback transcript segments extracted from YouTube UI",
+    )
 
 
 class AnalysisResponse(BaseModel):

@@ -35,10 +35,29 @@ export interface TabAnalysisState {
   error: string | null;
 }
 
+export interface BrowserTranscriptSegment {
+  start: number;
+  duration: number;
+  text: string;
+}
+
+export interface BrowserTranscriptPayload {
+  language: string;
+  language_code: string;
+  is_generated: boolean;
+  segments: BrowserTranscriptSegment[];
+}
+
+export interface BrowserTranscriptResponse {
+  videoId: string;
+  transcript: BrowserTranscriptPayload | null;
+}
+
 export type ExtensionMessage =
   | { type: 'GET_VIDEO_METADATA' }
   | { type: 'VIDEO_METADATA_UPDATED'; payload: VideoMetadata | null }
   | { type: 'ANALYZE_VIDEO'; payload: VideoMetadata }
+  | { type: 'EXTRACT_BROWSER_TRANSCRIPT'; videoId: string }
   | { type: 'SEEK_VIDEO'; timestamp: number }
   | { type: 'GET_TAB_STATE'; tabId: number }
   | { type: 'RETRY_ANALYSIS'; tabId: number }
