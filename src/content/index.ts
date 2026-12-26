@@ -3,6 +3,7 @@ import type {
   VideoMetadata,
   VideoMetadataResponse,
 } from '../shared/types';
+import { BaitBuddyOverlay } from './overlay';
 
 const LOG_PREFIX = '[BaitBuddy]';
 const MAX_WAIT_MS = 15000;
@@ -28,6 +29,22 @@ let activePlayTriggerListener: (() => void) | null = null;
 let activePollTimer: number | null = null;
 let activeTimeoutTimer: number | null = null;
 let navigationGeneration = 0;
+
+function seekMainVideo(timestamp: number): boolean {
+  const videoEl = getMainVideoElement();
+  if (!videoEl) {
+    return false;
+  }
+  videoEl.currentTime = Math.max(0, timestamp);
+  if (videoEl.paused) {
+    void videoEl.play().catch(() => {});
+  }
+  return true;
+}
+
+const overlay = new BaitBuddyOverlay((timestamp) => {
+  seekMainVideo(timestamp);
+});
 
 function formatDuration(totalSeconds: number): string {
   if (!Number.isFinite(totalSeconds) || totalSeconds <= 0) {
@@ -301,6 +318,7 @@ function commitMetadata(metadata: VideoMetadata): void {
 
 function clearMetadataIfNeeded(): void {
   detachPlayTriggerListener();
+  overlay.resetForVideo(null);
   if (currentMetadata !== null || lastEmittedKey !== null || lastAnalyzedVideoId !== null) {
     currentMetadata = null;
     lastEmittedKey = null;
@@ -353,6 +371,7 @@ function detectVideo(): void {
   cleanupPendingDetection();
   const generation = ++navigationGeneration;
   const videoId = getWatchVideoId();
+  overlay.resetForVideo(videoId);
 
   if (!videoId) {
     clearMetadataIfNeeded();
@@ -464,15 +483,24 @@ chrome.runtime.onMessage.addListener(
     }
 
     if (message.type === 'SEEK_VIDEO') {
-      const videoEl = getMainVideoElement();
-      if (videoEl) {
-        videoEl.currentTime = Math.max(0, message.timestamp);
-        if (videoEl.paused) {
-          void videoEl.play().catch(() => {});
-        }
-        sendResponse({ ok: true });
-      } else {
-        sendResponse({ ok: false });
+      const ok = seekMainVideo(message.timestamp);
+      sendResponse({ ok });
+      return false;
+    }
+
+    if (message.type === 'TAB_STATE_UPDATED') {
+      const activeVideoId = getWatchVideoId();
+      const state = message.state;
+      if (!activeVideoId || state.videoId !== activeVideoId) {
+        return false;
+      }
+
+      if (state.status === 'analyzing') {
+        overlay.showAnalyzing(activeVideoId);
+      } else if (state.status === 'completed' && state.analysis) {
+        overlay.showResult(activeVideoId, state.analysis);
+      } else if (state.status === 'error' && state.error) {
+        overlay.showError(activeVideoId, state.error);
       }
       return false;
     }

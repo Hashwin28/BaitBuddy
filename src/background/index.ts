@@ -54,6 +54,14 @@ function broadcastTabState(tabId: number, state: TabAnalysisState): void {
   } catch {
     // Popup is closed
   }
+
+  try {
+    chrome.tabs.sendMessage(tabId, message, () => {
+      void chrome.runtime.lastError;
+    });
+  } catch {
+    // Tab closed or content script not attached
+  }
 }
 
 function cancelInFlightRequest(entry: InternalTabEntry): void {
