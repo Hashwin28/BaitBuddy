@@ -16,35 +16,31 @@ const MOCK_SCENARIOS: MockScenario[] = [
   {
     mood: 'analyzing',
     title: 'Analyzing',
-    reason: 'Reading transcript for clickbait...',
+    reason: 'Checking video transcript...',
     usefulTimestamp: null,
   },
   {
     mood: 'worth_watching',
-    title: 'Worth Watching',
-    reason:
-      'Clear, practical neural network breakdown that delivers everything promised in the title.',
+    title: 'Not Clickbait',
+    reason: 'Clear explanation with practical examples.',
     usefulTimestamp: 163,
   },
   {
     mood: 'partially_misleading',
     title: 'Partially Misleading',
-    reason:
-      'Good hardware tips halfway through, though the title exaggerates the battery life gains.',
-    usefulTimestamp: 245,
+    reason: 'Useful comparison starts at 6:32.',
+    usefulTimestamp: 392,
   },
   {
     mood: 'clickbait',
     title: 'Clickbait',
-    reason:
-      'Contradicts its sensational salary promise and spends most of the video pitching a newsletter.',
+    reason: 'Promises internships but provides generic advice.',
     usefulTimestamp: null,
   },
   {
     mood: 'insufficient_evidence',
-    title: 'Insufficient Evidence',
-    reason:
-      'Captions are too short or mostly music to verify what the video actually covers.',
+    title: 'Unable to Verify',
+    reason: 'Insufficient information.',
     usefulTimestamp: null,
   },
 ];
@@ -77,6 +73,7 @@ function ShadowAvatarMockPlayer({
       reason: scenario.reason,
       usefulTimestamp: scenario.usefulTimestamp,
       minimized,
+      avatarUrl: '/assets/cheems.png',
     });
 
     root.style.setProperty('--bb-accent', theme.accent);
@@ -114,10 +111,10 @@ export default function PreviewApp() {
       <header className="mb-8 flex items-center justify-between border-b border-purple-500/20 pb-5">
         <div>
           <h1 className="bg-gradient-to-r from-white via-purple-200 to-purple-400 bg-clip-text text-2xl font-bold text-transparent">
-            BaitBuddy Avatar &amp; Speech Bubble Preview
+            BaitBuddy Cheems Avatar Preview
           </h1>
           <p className="mt-1 text-sm text-zinc-400">
-            Development-only showcase of all 5 Shadow DOM mascot states using mock data.
+            Development-only showcase of all 5 Shadow DOM Cheems mascot states using mock data.
           </p>
         </div>
         <span className="rounded-full border border-purple-500/40 bg-purple-500/15 px-3 py-1 text-xs font-semibold text-purple-300">

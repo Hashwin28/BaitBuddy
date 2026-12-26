@@ -7,7 +7,7 @@ import {
 import type { AnalysisResult } from '../shared/types';
 
 const HOST_ID = 'baitbuddy-player-overlay';
-const AUTO_MINIMIZE_MS = 10_000;
+const AUTO_MINIMIZE_MS = 5_000;
 
 export class BaitBuddyOverlay {
   private hostEl: HTMLDivElement | null = null;
@@ -55,11 +55,12 @@ export class BaitBuddyOverlay {
     this.scheduleAutoMinimize();
   }
 
-  public showError(videoId: string, errorMessage: string): void {
+  public showError(videoId: string, _errorMessage: string): void {
     if (this.dismissedVideoId === videoId) return;
     this.currentVideoId = videoId;
     this.minimized = false;
-    this.renderState('error', errorMessage, null);
+    // Never display technical errors on the video; detailed errors remain in the popup
+    this.renderState('error', 'Insufficient information to verify this video.', null);
     this.scheduleAutoMinimize();
   }
 
