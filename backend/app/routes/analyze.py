@@ -10,7 +10,13 @@ from app.models.analysis import (
     BrowserTranscriptInput,
 )
 from app.models.transcript import TranscriptResponse, TranscriptSegment
-from app.services.ai_service import AIServiceError, analyze_video_transcript
+from app.services.ai_service import (
+    PROMPT_VERSION,
+    AIServiceError,
+    AnalysisExecution,
+    analyze_video_transcript,
+)
+from app.services.cache_service import cache_service
 from app.services.thumbnail_service import fetch_youtube_thumbnail
 from app.services.transcript_service import (
     TranscriptServiceError,
@@ -74,6 +80,30 @@ async def analyze_video(
     else:
         try:
             valid_id = validate_video_id(payload.video_id)
+            cached_transcript = cache_service.get_transcript(valid_id)
+            if cached_transcript is not None:
+                t_hash = cache_service.compute_transcript_hash(cached_transcript)
+                ctx_key = cache_service.build_verdict_context_key(
+                    video_id=valid_id,
+                    title=payload.title,
+                    transcript_hash=t_hash,
+                    model=settings.gemini_model,
+                    prompt_version=PROMPT_VERSION,
+                    source_scope="backend",
+                )
+                cached_verdict = cache_service.get_verdict_by_context(ctx_key)
+                if cached_verdict is not None:
+                    cached_analysis, cached_model = cached_verdict
+                    total_ms = (time.perf_counter() - total_start) * 1000
+                    response.headers["X-BaitBuddy-Model"] = cached_model
+                    response.headers["X-BaitBuddy-Transcript-Source"] = "backend"
+                    response.headers["X-BaitBuddy-Transcript-Cache"] = "HIT"
+                    response.headers["X-BaitBuddy-Verdict-Cache"] = "HIT"
+                    response.headers["X-BaitBuddy-Transcript-Ms"] = f"{total_ms:.1f}"
+                    response.headers["X-BaitBuddy-AI-Ms"] = "0.0"
+                    response.headers["X-BaitBuddy-Total-Ms"] = f"{total_ms:.1f}"
+                    return cached_analysis
+
             (transcript, transcript_cache_hit), thumbnail = await asyncio.gather(
                 asyncio.to_thread(fetch_transcript_with_cache, valid_id),
                 asyncio.to_thread(fetch_youtube_thumbnail, valid_id),

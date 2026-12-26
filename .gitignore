@@ -1,8 +1,9 @@
 # Dependencies
 node_modules/
 
-# Build output
+# Build output & packaged extension
 dist/
+BaitBuddy-extension.zip
 
 # TypeScript cache
 *.tsbuildinfo

@@ -425,7 +425,9 @@ export function App() {
                         {THUMBNAIL_ALIGNMENT_STYLES[analysis.thumbnail_alignment].label}
                       </span>
                       <span className="font-mono text-[10px] text-purple-300">
-                        {analysis.thumbnail_score}/100
+                        {analysis.thumbnail_alignment === 'unknown'
+                          ? 'N/A'
+                          : `${analysis.thumbnail_score}/100`}
                       </span>
                     </div>
                   </div>

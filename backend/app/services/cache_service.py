@@ -24,17 +24,16 @@ class CacheService:
         self.purge_expired()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(
+        return sqlite3.connect(
             str(self._db_path),
             timeout=10.0,
             check_same_thread=False,
         )
-        conn.execute("PRAGMA journal_mode=WAL;")
-        return conn
 
     def _init_db(self) -> None:
         with self._db_lock:
             with self._connect() as conn:
+                conn.execute("PRAGMA journal_mode=WAL;")
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS transcript_cache (
@@ -57,6 +56,7 @@ class CacheService:
                     """
                     CREATE TABLE IF NOT EXISTS verdict_cache (
                         cache_key TEXT PRIMARY KEY,
+                        context_key TEXT NOT NULL DEFAULT '',
                         video_id TEXT NOT NULL,
                         payload_json TEXT NOT NULL,
                         model TEXT NOT NULL,
@@ -64,6 +64,20 @@ class CacheService:
                         created_at REAL NOT NULL,
                         expires_at REAL NOT NULL
                     )
+                    """
+                )
+                cols = {
+                    row[1]
+                    for row in conn.execute("PRAGMA table_info(verdict_cache)").fetchall()
+                }
+                if "context_key" not in cols:
+                    conn.execute(
+                        "ALTER TABLE verdict_cache ADD COLUMN context_key TEXT NOT NULL DEFAULT ''"
+                    )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_verdict_context_exp
+                    ON verdict_cache (context_key, expires_at)
                     """
                 )
                 conn.execute(
@@ -180,6 +194,18 @@ class CacheService:
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     @staticmethod
+    def build_verdict_context_key(
+        video_id: str,
+        title: str,
+        transcript_hash: str,
+        model: str,
+        prompt_version: str,
+        source_scope: str = "backend",
+    ) -> str:
+        raw = f"{source_scope}|{video_id}|{title.strip()}|{transcript_hash}|{model}|{prompt_version}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    @staticmethod
     def build_verdict_key(
         video_id: str,
         title: str,
@@ -194,6 +220,26 @@ class CacheService:
             f"{transcript_hash}|{thumbnail_hash}|{model}|{prompt_version}"
         )
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def get_verdict_by_context(
+        self, context_key: str
+    ) -> tuple[AnalysisResponse, str] | None:
+        now = time.time()
+        with self._db_lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    """
+                    SELECT payload_json, model, expires_at FROM verdict_cache
+                    WHERE context_key = ? AND expires_at > ?
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """,
+                    (context_key, now),
+                ).fetchone()
+                if not row:
+                    return None
+                payload_json, model, _ = row
+                return AnalysisResponse.model_validate_json(payload_json), model
 
     def get_verdict(self, cache_key: str) -> tuple[AnalysisResponse, str] | None:
         now = time.time()
@@ -229,6 +275,7 @@ class CacheService:
         model: str,
         prompt_version: str,
         ttl_seconds: int | None = None,
+        context_key: str = "",
     ) -> None:
         now = time.time()
         ttl = ttl_seconds if ttl_seconds is not None else settings.verdict_cache_ttl_seconds
@@ -244,11 +291,12 @@ class CacheService:
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO verdict_cache
-                    (cache_key, video_id, payload_json, model, prompt_version, created_at, expires_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (cache_key, context_key, video_id, payload_json, model, prompt_version, created_at, expires_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         cache_key,
+                        context_key,
                         video_id,
                         payload_json,
                         model,

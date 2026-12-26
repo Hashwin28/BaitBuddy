@@ -16,6 +16,20 @@ MAX_TRANSCRIPT_CHARS = 80_000
 MIN_MEANINGFUL_WORDS = 15
 PROMPT_VERSION = "v2"
 
+_client_cache: dict[tuple[str, int], genai.Client] = {}
+
+
+def _get_genai_client(api_key: str, timeout_ms: int) -> genai.Client:
+    key = (api_key, timeout_ms)
+    client = _client_cache.get(key)
+    if client is None:
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=timeout_ms),
+        )
+        _client_cache[key] = client
+    return client
+
 SYSTEM_INSTRUCTION = """You are BaitBuddy, an objective YouTube video analyst.
 Your job is to evaluate whether a YouTube video's title and thumbnail deliver genuine value or rely on clickbait, based strictly on the provided transcript and (when provided) the video's thumbnail image.
 
@@ -137,6 +151,14 @@ def analyze_video_transcript(
         )
 
     transcript_hash = cache_service.compute_transcript_hash(transcript)
+    context_key = cache_service.build_verdict_context_key(
+        video_id=transcript.video_id,
+        title=title,
+        transcript_hash=transcript_hash,
+        model=settings.gemini_model,
+        prompt_version=PROMPT_VERSION,
+        source_scope=source_scope,
+    )
     thumbnail_hash = thumbnail.sha256 if thumbnail is not None else "none"
     verdict_key = cache_service.build_verdict_key(
         video_id=transcript.video_id,
@@ -210,10 +232,7 @@ def analyze_video_transcript(
             ]
 
         timeout_ms = int(settings.ai_timeout_seconds * 1000)
-        client = genai.Client(
-            api_key=api_key,
-            http_options=types.HttpOptions(timeout=timeout_ms),
-        )
+        client = _get_genai_client(api_key, timeout_ms)
 
         try:
             response = client.models.generate_content(
@@ -279,6 +298,7 @@ def analyze_video_transcript(
             analysis=parsed,
             model=settings.gemini_model,
             prompt_version=PROMPT_VERSION,
+            context_key=context_key,
         )
 
         usage = getattr(response, "usage_metadata", None)
