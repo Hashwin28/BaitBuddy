@@ -17,6 +17,19 @@ class Settings:
     port: int = int(os.getenv("PORT", "8000"))
 
     @property
+    def gemini_api_key(self) -> str:
+        load_dotenv(BASE_DIR / ".env", override=False)
+        return os.getenv("GEMINI_API_KEY", "").strip()
+
+    @property
+    def gemini_model(self) -> str:
+        return os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+
+    @property
+    def ai_timeout_seconds(self) -> float:
+        return float(os.getenv("AI_TIMEOUT_SECONDS", "30"))
+
+    @property
     def cors_origins(self) -> list[str]:
         raw_origins = os.getenv(
             "CORS_ORIGINS",
