@@ -16,12 +16,15 @@ interface StaleSnapshot {
 
 let currentMetadata: VideoMetadata | null = null;
 let lastEmittedKey: string | null = null;
+let lastAnalyzedVideoId: string | null = null;
 let staleSnapshot: StaleSnapshot | null = null;
 
 let activeObserver: MutationObserver | null = null;
 let activePlayerObserver: MutationObserver | null = null;
 let activeVideoEl: HTMLVideoElement | null = null;
 let activeVideoListener: (() => void) | null = null;
+let activePlayTriggerEl: HTMLVideoElement | null = null;
+let activePlayTriggerListener: (() => void) | null = null;
 let activePollTimer: number | null = null;
 let activeTimeoutTimer: number | null = null;
 let navigationGeneration = 0;
@@ -79,6 +82,18 @@ function isAdCurrentlyPlaying(): boolean {
   return player?.classList.contains('ad-showing') ?? false;
 }
 
+function getMainVideoElement(): HTMLVideoElement | null {
+  return document.querySelector<HTMLVideoElement>('video.html5-main-video');
+}
+
+function isMainVideoPlaying(): boolean {
+  if (isAdCurrentlyPlaying()) {
+    return false;
+  }
+  const videoEl = getMainVideoElement();
+  return Boolean(videoEl && !videoEl.paused && !videoEl.ended && videoEl.readyState >= 2);
+}
+
 function extractTitle(): string {
   const selectors = [
     'ytd-watch-metadata h1 yt-formatted-string',
@@ -127,9 +142,7 @@ function extractDuration(): string {
     return durationText;
   }
 
-  const videoEl = document.querySelector<HTMLVideoElement>(
-    'video.html5-main-video'
-  );
+  const videoEl = getMainVideoElement();
   if (videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
     return formatDuration(videoEl.duration);
   }
@@ -150,7 +163,6 @@ function tryExtractMetadata(videoId: string): VideoMetadata | null {
     return null;
   }
 
-  // Reject stale DOM metadata carried over from the previous video
   if (
     staleSnapshot &&
     staleSnapshot.videoId !== videoId &&
@@ -171,19 +183,80 @@ function tryExtractMetadata(videoId: string): VideoMetadata | null {
   };
 }
 
-function notifyPopup(metadata: VideoMetadata | null): void {
-  const message: ExtensionMessage = {
-    type: 'VIDEO_METADATA_UPDATED',
-    payload: metadata,
-  };
-
+function sendRuntimeMessageSafe(message: ExtensionMessage): void {
   try {
     chrome.runtime.sendMessage(message, () => {
       void chrome.runtime.lastError;
     });
   } catch {
-    // Extension context invalidated or popup closed
+    // Extension context invalidated
   }
+}
+
+function notifyMetadataUpdated(metadata: VideoMetadata | null): void {
+  sendRuntimeMessageSafe({
+    type: 'VIDEO_METADATA_UPDATED',
+    payload: metadata,
+  });
+}
+
+function triggerAnalysisIfPlaying(metadata: VideoMetadata): void {
+  if (lastAnalyzedVideoId === metadata.videoId) {
+    return;
+  }
+  if (!isMainVideoPlaying()) {
+    return;
+  }
+  if (getWatchVideoId() !== metadata.videoId) {
+    return;
+  }
+
+  lastAnalyzedVideoId = metadata.videoId;
+  console.log(`${LOG_PREFIX} Video started playing, requesting analysis:`, metadata.videoId);
+  sendRuntimeMessageSafe({
+    type: 'ANALYZE_VIDEO',
+    payload: metadata,
+  });
+}
+
+function detachPlayTriggerListener(): void {
+  if (activePlayTriggerEl && activePlayTriggerListener) {
+    activePlayTriggerEl.removeEventListener('playing', activePlayTriggerListener);
+  }
+  activePlayTriggerEl = null;
+  activePlayTriggerListener = null;
+}
+
+function ensurePlayTriggerAttached(metadata: VideoMetadata): void {
+  if (lastAnalyzedVideoId === metadata.videoId) {
+    return;
+  }
+
+  if (isMainVideoPlaying()) {
+    triggerAnalysisIfPlaying(metadata);
+    return;
+  }
+
+  const videoEl = getMainVideoElement();
+  if (!videoEl) {
+    return;
+  }
+
+  detachPlayTriggerListener();
+  activePlayTriggerEl = videoEl;
+  activePlayTriggerListener = () => {
+    if (!currentMetadata || currentMetadata.videoId !== metadata.videoId) {
+      detachPlayTriggerListener();
+      return;
+    }
+    if (!isAdCurrentlyPlaying()) {
+      triggerAnalysisIfPlaying(currentMetadata);
+      if (lastAnalyzedVideoId === metadata.videoId) {
+        detachPlayTriggerListener();
+      }
+    }
+  };
+  videoEl.addEventListener('playing', activePlayTriggerListener);
 }
 
 function cleanupPendingDetection(): void {
@@ -215,24 +288,26 @@ function cleanupPendingDetection(): void {
 
 function commitMetadata(metadata: VideoMetadata): void {
   const key = `${metadata.videoId}|${metadata.title}|${metadata.channelName}|${metadata.duration}`;
-  if (key === lastEmittedKey) {
-    return;
+  if (key !== lastEmittedKey) {
+    staleSnapshot = null;
+    lastEmittedKey = key;
+    currentMetadata = metadata;
+    console.log(`${LOG_PREFIX} Video detected:`, metadata);
+    notifyMetadataUpdated(metadata);
   }
 
-  staleSnapshot = null;
-  lastEmittedKey = key;
-  currentMetadata = metadata;
-  console.log(`${LOG_PREFIX} Video detected:`, metadata);
-  notifyPopup(metadata);
+  ensurePlayTriggerAttached(metadata);
 }
 
 function clearMetadataIfNeeded(): void {
-  if (currentMetadata !== null || lastEmittedKey !== null) {
+  detachPlayTriggerListener();
+  if (currentMetadata !== null || lastEmittedKey !== null || lastAnalyzedVideoId !== null) {
     currentMetadata = null;
     lastEmittedKey = null;
+    lastAnalyzedVideoId = null;
     staleSnapshot = null;
     console.log(`${LOG_PREFIX} Left YouTube watch page.`);
-    notifyPopup(null);
+    notifyMetadataUpdated(null);
   }
 }
 
@@ -254,9 +329,7 @@ function watchAdAndPlaybackCompletion(
     });
   }
 
-  const videoEl = document.querySelector<HTMLVideoElement>(
-    'video.html5-main-video'
-  );
+  const videoEl = getMainVideoElement();
   if (videoEl && videoEl !== activeVideoEl) {
     if (activeVideoEl && activeVideoListener) {
       activeVideoEl.removeEventListener('loadedmetadata', activeVideoListener);
@@ -286,8 +359,8 @@ function detectVideo(): void {
     return;
   }
 
-  // Snapshot previous metadata so stale DOM values are rejected during transition
   if (currentMetadata && currentMetadata.videoId !== videoId) {
+    detachPlayTriggerListener();
     staleSnapshot = {
       videoId: currentMetadata.videoId,
       title: currentMetadata.title,
@@ -295,7 +368,8 @@ function detectVideo(): void {
     };
     currentMetadata = null;
     lastEmittedKey = null;
-    notifyPopup(null);
+    lastAnalyzedVideoId = null;
+    notifyMetadataUpdated(null);
   }
 
   const attemptExtraction = (): boolean => {
@@ -345,7 +419,6 @@ function detectVideo(): void {
   activeTimeoutTimer = window.setTimeout(() => {
     if (generation !== navigationGeneration) return;
 
-    // If an ad is still playing after 15s, stop polling but keep ad/playback listeners alive
     if (isAdCurrentlyPlaying()) {
       if (activePollTimer !== null) {
         window.clearInterval(activePollTimer);
@@ -366,7 +439,7 @@ chrome.runtime.onMessage.addListener(
   (
     message: ExtensionMessage,
     _sender: chrome.runtime.MessageSender,
-    sendResponse: (response: VideoMetadataResponse) => void
+    sendResponse: (response: VideoMetadataResponse | { ok: boolean }) => void
   ) => {
     if (message.type === 'GET_VIDEO_METADATA') {
       const videoId = getWatchVideoId();
@@ -387,7 +460,23 @@ chrome.runtime.onMessage.addListener(
       } else {
         sendResponse({ metadata: null });
       }
+      return false;
     }
+
+    if (message.type === 'SEEK_VIDEO') {
+      const videoEl = getMainVideoElement();
+      if (videoEl) {
+        videoEl.currentTime = Math.max(0, message.timestamp);
+        if (videoEl.paused) {
+          void videoEl.play().catch(() => {});
+        }
+        sendResponse({ ok: true });
+      } else {
+        sendResponse({ ok: false });
+      }
+      return false;
+    }
+
     return false;
   }
 );
